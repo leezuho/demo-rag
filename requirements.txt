@@ -3,5 +3,10 @@ langchain-community
 langchain-ollama
 chromadb
 pypdf
+docx2txt
+beautifulsoup4
+rank_bm25
+flashrank
 python-dotenv
 streamlit
+requests

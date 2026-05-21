@@ -1,63 +1,84 @@
 import os
 import glob
-from langchain_community.document_loaders import PyPDFLoader
+from pathlib import Path
+
+from langchain_community.document_loaders import (
+    PyPDFLoader,
+    Docx2txtLoader,
+    TextLoader,
+    BSHTMLLoader,
+)
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.vectorstores import Chroma
-from config import CHROMA_PATH, DATA_PATH, CHUNK_SIZE, CHUNK_OVERLAP
-from db import get_embeddings
+
+from config import CHROMA_PATH, DATA_PATH, CHUNK_SIZE, CHUNK_OVERLAP, DEFAULT_COLLECTION
+from db import get_vectorstore
+
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".html", ".htm"}
 
 
-def load_pdfs(data_path: str):
-    pdf_files = glob.glob(os.path.join(data_path, "**/*.pdf"), recursive=True)
-    pdf_files += glob.glob(os.path.join(data_path, "*.pdf"))
-    pdf_files = list(set(pdf_files))
+def _loader_for(filepath: str):
+    ext = Path(filepath).suffix.lower()
+    if ext == ".pdf":
+        return PyPDFLoader(filepath)
+    if ext == ".docx":
+        return Docx2txtLoader(filepath)
+    if ext in {".txt", ".md"}:
+        return TextLoader(filepath, encoding="utf-8")
+    if ext in {".html", ".htm"}:
+        return BSHTMLLoader(filepath)
+    raise ValueError(f"Unsupported file type: {ext}")
 
-    if not pdf_files:
-        raise FileNotFoundError(f"No PDF files found in '{data_path}'. Drop some PDFs there and try again.")
+
+def load_documents(data_path: str):
+    files = []
+    for ext in SUPPORTED_EXTENSIONS:
+        files += glob.glob(os.path.join(data_path, f"**/*{ext}"), recursive=True)
+        files += glob.glob(os.path.join(data_path, f"*{ext}"))
+    files = sorted(set(files))
+
+    if not files:
+        raise FileNotFoundError(
+            f"No supported files found in '{data_path}'. "
+            f"Drop files with extensions {sorted(SUPPORTED_EXTENSIONS)} and try again."
+        )
 
     documents = []
-    for path in pdf_files:
+    for path in files:
         print(f"  Loading: {path}")
-        loader = PyPDFLoader(path)
-        documents.extend(loader.load())
-
+        documents.extend(_loader_for(path).load())
     return documents
 
 
-def ingest():
-    print(f"Looking for PDFs in '{DATA_PATH}'...")
-    documents = load_pdfs(DATA_PATH)
-    print(f"Loaded {len(documents)} page(s) from {len(set(d.metadata['source'] for d in documents))} file(s).")
-
+def _split(documents):
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=CHUNK_SIZE,
         chunk_overlap=CHUNK_OVERLAP,
     )
-    chunks = splitter.split_documents(documents)
+    return splitter.split_documents(documents)
+
+
+def ingest(collection_name: str = DEFAULT_COLLECTION) -> int:
+    print(f"Looking for documents in '{DATA_PATH}'...")
+    documents = load_documents(DATA_PATH)
+    print(f"Loaded {len(documents)} page(s)/section(s).")
+
+    chunks = _split(documents)
     print(f"Split into {len(chunks)} chunk(s).")
 
-    print("Embedding with Ollama...")
-    Chroma.from_documents(
-        documents=chunks,
-        embedding=get_embeddings(),
-        persist_directory=CHROMA_PATH,
-    )
+    print(f"Embedding with Ollama into collection '{collection_name}'...")
+    vs = get_vectorstore(collection_name)
+    vs.add_documents(chunks)
 
     print(f"Stored {len(chunks)} chunk(s) in ChromaDB at '{CHROMA_PATH}'.")
     return len(chunks)
 
 
-def ingest_file(filepath: str) -> int:
-    """Ingest a single PDF file into ChromaDB."""
-    splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
-    loader = PyPDFLoader(filepath)
-    chunks = splitter.split_documents(loader.load())
-
-    Chroma.from_documents(
-        documents=chunks,
-        embedding=get_embeddings(),
-        persist_directory=CHROMA_PATH,
-    )
+def ingest_file(filepath: str, collection_name: str = DEFAULT_COLLECTION) -> int:
+    """Ingest a single file into the given collection. Returns chunk count."""
+    docs = _loader_for(filepath).load()
+    chunks = _split(docs)
+    vs = get_vectorstore(collection_name)
+    vs.add_documents(chunks)
     return len(chunks)
 
 
